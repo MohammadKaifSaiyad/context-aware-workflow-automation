@@ -1,0 +1,177 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        required: true
+        default: prod
+        type: choice
+        options: [prod, staging]
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false  # Never cancel an in-flight deploy — queue the next one
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+
+jobs:
+  # ─── 1. Tests ─────────────────────────────────────────────────────────────
+  test-node:
+    name: Test Node.js services
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        service: [ingestion-api, action-worker]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: services/${{ matrix.service }}/package.json
+      - run: npm install
+        working-directory: services/${{ matrix.service }}
+      - run: npm test
+        working-directory: services/${{ matrix.service }}
+
+  test-python:
+    name: Test Python orchestrator
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install .[test]
+        working-directory: services/orchestrator
+      - run: pytest services/orchestrator
+
+  # ─── 2. Build & push images (parallel) ───────────────────────────────────
+  build-ingestion:
+    name: Build ingestion-api
+    needs: [test-node, test-python]
+    uses: ./.github/workflows/build-push.yml
+    with:
+      service: ingestion-api
+      dockerfile_path: services/ingestion-api/Dockerfile
+      ecr_repository: cawa-ingestion-api
+    secrets:
+      AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+      DEPLOY_ROLE_ARN: ${{ secrets.DEPLOY_ROLE_ARN }}
+
+  build-orchestrator:
+    name: Build orchestrator
+    needs: [test-node, test-python]
+    uses: ./.github/workflows/build-push.yml
+    with:
+      service: orchestrator
+      dockerfile_path: services/orchestrator/Dockerfile
+      ecr_repository: cawa-orchestrator
+    secrets:
+      AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+      DEPLOY_ROLE_ARN: ${{ secrets.DEPLOY_ROLE_ARN }}
+
+  build-action-worker:
+    name: Build action-worker
+    needs: [test-node, test-python]
+    uses: ./.github/workflows/build-push.yml
+    with:
+      service: action-worker
+      dockerfile_path: services/action-worker/Dockerfile
+      ecr_repository: cawa-action-worker
+    secrets:
+      AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+      DEPLOY_ROLE_ARN: ${{ secrets.DEPLOY_ROLE_ARN }}
+
+  # ─── 3. Apply Terraform infra ─────────────────────────────────────────────
+  deploy-infra:
+    name: Terraform apply
+    needs: [build-ingestion, build-orchestrator, build-action-worker]
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment || 'prod' }}
+
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~1.7"
+
+      - name: Terraform init
+        run: terraform init
+        working-directory: infra/aws/terraform
+
+      - name: Terraform plan
+        run: terraform plan -out=tfplan
+        working-directory: infra/aws/terraform
+        env:
+          TF_VAR_ingestion_api_image: ${{ needs.build-ingestion.outputs.image_uri }}
+          TF_VAR_orchestrator_image: ${{ needs.build-orchestrator.outputs.image_uri }}
+          TF_VAR_action_worker_image: ${{ needs.build-action-worker.outputs.image_uri }}
+          TF_VAR_db_name: ${{ secrets.DB_NAME }}
+          TF_VAR_db_username: ${{ secrets.DB_USERNAME }}
+          TF_VAR_github_org_repo: ${{ github.repository }}
+
+      - name: Terraform apply
+        run: terraform apply -auto-approve tfplan
+        working-directory: infra/aws/terraform
+
+  # ─── 4. Deploy ECS services ───────────────────────────────────────────────
+  deploy-ecs:
+    name: Deploy ECS services
+    needs: [deploy-infra, build-ingestion, build-orchestrator, build-action-worker]
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment || 'prod' }}
+
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Force new deployment for all services
+        run: |
+          CLUSTER="cawa-prod-cluster"
+          for SERVICE in ingestion-api orchestrator action-worker; do
+            echo "Deploying $SERVICE..."
+            aws ecs update-service \
+              --cluster "$CLUSTER" \
+              --service "cawa-prod-$SERVICE" \
+              --force-new-deployment \
+              --query "service.serviceName" \
+              --output text
+          done
+
+      - name: Wait for services to stabilize
+        run: |
+          CLUSTER="cawa-prod-cluster"
+          for SERVICE in ingestion-api orchestrator action-worker; do
+            echo "Waiting for $SERVICE..."
+            aws ecs wait services-stable \
+              --cluster "$CLUSTER" \
+              --services "cawa-prod-$SERVICE"
+            echo "$SERVICE is stable."
+          done

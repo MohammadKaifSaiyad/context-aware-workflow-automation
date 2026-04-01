@@ -1,0 +1,16 @@
+{
+  "project": {
+    "name": "context-aware-workflow-automation",
+    "description": "A microservice platform for AI-driven workflow automation using event ingestion, context retrieval, and outbound execution."
+  },
+  "permissions": {
+    "canEditFiles": true,
+    "canCreateFiles": true,
+    "canDeleteFiles": false,
+    "allowCommands": ["review", "fix-issue", "deploy"]
+  },
+  "assistant": {
+    "defaultPersona": "project-assistant",
+    "codeStyle": "Follow repository conventions and keep service boundaries clear."
+  }
+}

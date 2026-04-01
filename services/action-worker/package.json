@@ -1,0 +1,13 @@
+{
+  "name": "action-worker",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "start": "node worker.js",
+    "lint": "eslint ."
+  },
+  "dependencies": {
+    "bullmq": "^1.80.0",
+    "node-fetch": "^3.3.2"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "name": "ingestion-api",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "start": "node index.js",
+    "lint": "eslint ."
+  },
+  "dependencies": {
+    "express": "^4.18.0",
+    "bullmq": "^1.80.0"
+  }
+}

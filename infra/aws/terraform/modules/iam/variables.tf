@@ -1,0 +1,11 @@
+variable "app_name" { type = string }
+variable "environment" { type = string }
+variable "aws_region" { type = string }
+variable "account_id" { type = string }
+variable "events_queue_arn" { type = string }
+variable "actions_queue_arn" { type = string }
+variable "secret_arns" { type = list(string) }
+variable "github_org_repo" { type = string }
+variable "ingestion_log_group_arn" { type = string }
+variable "orchestrator_log_group_arn" { type = string }
+variable "action_worker_log_group_arn" { type = string }

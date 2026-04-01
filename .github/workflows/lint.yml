@@ -1,0 +1,63 @@
+name: Lint & Security Scan
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches-ignore: [main]
+
+jobs:
+  lint-node:
+    name: Lint Node.js services
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        service: [ingestion-api, action-worker]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: services/${{ matrix.service }}/package.json
+      - run: npm install
+        working-directory: services/${{ matrix.service }}
+      - run: npm run lint
+        working-directory: services/${{ matrix.service }}
+
+  lint-python:
+    name: Lint Python orchestrator
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install ruff mypy
+      - run: ruff check services/orchestrator
+      - run: mypy services/orchestrator --ignore-missing-imports
+
+  lint-terraform:
+    name: Lint Terraform
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~1.7"
+      - run: terraform fmt -check -recursive infra/aws/terraform/
+      - uses: terraform-linters/setup-tflint@v4
+      - run: tflint --chdir infra/aws/terraform/
+
+  security-scan:
+    name: Trivy vulnerability scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: fs
+          scan-ref: .
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          ignore-unfixed: true
